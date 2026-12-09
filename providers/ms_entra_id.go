@@ -27,6 +27,7 @@ type MicrosoftEntraIDProvider struct {
 	*OIDCProvider
 	multiTenantAllowedTenants []string
 	federatedTokenAuth        bool
+	sendScopeOnRefresh        bool
 
 	microsoftGraphURL *url.URL
 }
@@ -54,6 +55,7 @@ func NewMicrosoftEntraIDProvider(p *ProviderData, opts options.Provider) *Micros
 
 		multiTenantAllowedTenants: opts.MicrosoftEntraIDConfig.AllowedTenants,
 		federatedTokenAuth:        ptr.Deref(opts.MicrosoftEntraIDConfig.FederatedTokenAuth, options.DefaultMicrosoftEntraIDUseFederatedToken),
+		sendScopeOnRefresh:        ptr.Deref(opts.MicrosoftEntraIDConfig.SendScopeOnRefresh, options.DefaultMicrosoftEntraIDSendScopeOnRefresh),
 		microsoftGraphURL:         microsoftGraphURL,
 	}
 }
@@ -177,6 +179,7 @@ func (p *MicrosoftEntraIDProvider) redeemRefreshTokenWithFederatedToken(ctx cont
 	params.Add("refresh_token", s.RefreshToken)
 	params.Add("grant_type", "refresh_token")
 	params.Add("expiry", time.Now().Add(-time.Hour).Format(time.RFC3339))
+	p.addRefreshScope(params)
 
 	token, err := p.fetchToken(ctx, params)
 	if err != nil {
@@ -190,6 +193,63 @@ func (p *MicrosoftEntraIDProvider) redeemRefreshTokenWithFederatedToken(ctx cont
 
 	// Update the ID Token and user details if returned as part of the refresh response
 	// ref. https://openid.net/specs/openid-connect-core-1_0.html#RefreshTokenResponse
+	if newSession.IDToken != "" {
+		s.IDToken = newSession.IDToken
+		s.Email = newSession.Email
+		s.User = newSession.User
+		s.Groups = newSession.Groups
+		s.PreferredUsername = newSession.PreferredUsername
+		s.AdditionalClaims = newSession.AdditionalClaims
+	}
+
+	s.AccessToken = newSession.AccessToken
+	s.RefreshToken = newSession.RefreshToken
+	s.CreatedAt = newSession.CreatedAt
+	s.ExpiresOn = newSession.ExpiresOn
+
+	return nil
+}
+
+// addRefreshScope adds the configured scope to a refresh-token request when the
+// operator opted in. A scopeless refresh leaves Entra unable to tell which resource
+// the new access token is for, which it rejects with AADSTS90009 when the application
+// is both the OAuth client and the API being requested. Leaving the parameter out
+// keeps the previous behavior, and `scope` is optional in a refresh request, so
+// providers that do not need it are unaffected.
+func (p *MicrosoftEntraIDProvider) addRefreshScope(params url.Values) {
+	if !p.sendScopeOnRefresh || p.Scope == "" {
+		return
+	}
+	params.Set("scope", p.Scope)
+}
+
+// redeemRefreshToken redeems a refresh token with the client secret. It mirrors
+// OIDCProvider's implementation, which hands the exchange to golang.org/x/oauth2 and
+// so cannot add the scope parameter that sendScopeOnRefresh needs.
+func (p *MicrosoftEntraIDProvider) redeemRefreshToken(ctx context.Context, s *sessions.SessionState) error {
+	clientSecret, err := p.GetClientSecret()
+	if err != nil {
+		return err
+	}
+
+	params := url.Values{}
+	params.Add("client_id", p.ClientID)
+	params.Add("client_secret", clientSecret)
+	params.Add("refresh_token", s.RefreshToken)
+	params.Add("grant_type", "refresh_token")
+	p.addRefreshScope(params)
+
+	token, err := p.fetchToken(ctx, params)
+	if err != nil {
+		return fmt.Errorf("error fetching token: %w", err)
+	}
+
+	newSession, err := p.OIDCProvider.createSession(ctx, token, true)
+	if err != nil {
+		return fmt.Errorf("unable create new session state from response: %v", err)
+	}
+
+	// The ID Token is optional in a refresh response; keep the old one when absent.
 	if newSession.IDToken != "" {
 		s.IDToken = newSession.IDToken
 		s.Email = newSession.Email

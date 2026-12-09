@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -13,6 +14,7 @@ import (
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/options"
+	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/apis/sessions"
 	"github.com/oauth2-proxy/oauth2-proxy/v7/pkg/util/ptr"
 	"github.com/stretchr/testify/assert"
 
@@ -295,4 +297,128 @@ type mockedVerifier struct {
 
 func (v *mockedVerifier) Verify(ctx context.Context, rawIDToken string) (*oidc.IDToken, error) {
 	return nil, nil
+}
+
+// refreshScopeRecorder captures the refresh-token request a provider sends, so a test
+// can assert on the parameters without a real Entra tenant.
+type refreshScopeRecorder struct {
+	form url.Values
+}
+
+func (r *refreshScopeRecorder) server(payload string) *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Method == http.MethodPost {
+			if err := req.ParseForm(); err != nil {
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			r.form = req.PostForm
+			w.WriteHeader(http.StatusOK)
+			w.Write([]byte(payload))
+			return
+		}
+		// The provider fetches the profile when the refresh response has no
+		// preferred_username claim, so answer the userinfo request too.
+		w.WriteHeader(http.StatusOK)
+		w.Write([]byte(`{"id":"foo","userPrincipalName":"foo@example.com","mail":"foo@example.com"}`))
+	}))
+}
+
+func newEntraRefreshProvider(t *testing.T, redeemURL string, sendScopeOnRefresh bool, configuredScope string) *MicrosoftEntraIDProvider {
+	t.Helper()
+
+	redeem, err := url.Parse(redeemURL)
+	assert.NoError(t, err)
+	login, err := url.Parse("https://login.microsoftonline.com/tenant/oauth2/v2.0/authorize")
+	assert.NoError(t, err)
+	profile := redeem
+	issuer := "https://login.microsoftonline.com/tenant/v2.0"
+
+	data := &ProviderData{
+		ProviderName: "Microsoft Entra ID",
+		ClientID:     "client-id",
+		ClientSecret: "client-secret",
+		Scope:        configuredScope,
+		RedeemURL:    redeem,
+		LoginURL:     login,
+		ProfileURL:   profile,
+	}
+	provider := NewMicrosoftEntraIDProvider(data, options.Provider{
+		OIDCConfig: options.OIDCOptions{
+			IssuerURL: issuer,
+		},
+		MicrosoftEntraIDConfig: options.MicrosoftEntraIDOptions{
+			SendScopeOnRefresh: ptr.To(sendScopeOnRefresh),
+		},
+	})
+	provider.Verifier = &mockedVerifier{}
+
+	return provider
+}
+
+func TestEntraRefreshSessionScope(t *testing.T) {
+	const configuredScope = "openid profile email offline_access api://example-app/roles"
+
+	idTokenString, err := newSignedTestIDToken(idTokenClaims{
+		Email: "foo@example.com",
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:  "https://login.microsoftonline.com/tenant/v2.0",
+			Subject: "foo",
+		},
+	})
+	assert.NoError(t, err)
+
+	payloadBytes, err := json.Marshal(map[string]interface{}{
+		"id_token":      idTokenString,
+		"refresh_token": "new_refresh_token",
+		"access_token":  "new_access_token",
+		"expires_in":    3600,
+		"token_type":    "Bearer",
+	})
+	assert.NoError(t, err)
+
+	testCases := map[string]struct {
+		sendScopeOnRefresh bool
+		expectedScope      string
+		expectPresent      bool
+	}{
+		"scope is omitted by default": {
+			sendScopeOnRefresh: false,
+			expectPresent:      false,
+		},
+		"scope is sent once enabled": {
+			sendScopeOnRefresh: true,
+			expectedScope:      configuredScope,
+			expectPresent:      true,
+		},
+	}
+
+	for name, tc := range testCases {
+		t.Run(name, func(t *testing.T) {
+			recorder := &refreshScopeRecorder{}
+			server := recorder.server(string(payloadBytes))
+			defer server.Close()
+
+			provider := newEntraRefreshProvider(t, server.URL, tc.sendScopeOnRefresh, configuredScope)
+
+			session := &sessions.SessionState{
+				AccessToken:  "old_access_token",
+				RefreshToken: "old_refresh_token",
+				IDToken:      idTokenString,
+			}
+
+			refreshed, err := provider.RefreshSession(context.Background(), session)
+			assert.NoError(t, err)
+			assert.True(t, refreshed)
+			assert.Equal(t, "new_access_token", session.AccessToken)
+
+			if tc.expectPresent {
+				assert.Equal(t, tc.expectedScope, recorder.form.Get("scope"))
+			} else {
+				assert.NotContains(t, recorder.form, "scope")
+			}
+			// The exchange must stay a refresh-token grant either way.
+			assert.Equal(t, "refresh_token", recorder.form.Get("grant_type"))
+		})
+	}
 }

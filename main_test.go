@@ -191,6 +191,7 @@ redirect_url="http://localhost:4180/oauth2/callback"
 				},
 				MicrosoftEntraIDConfig: options.MicrosoftEntraIDOptions{
 					FederatedTokenAuth: ptr.To(false),
+					SendScopeOnRefresh: ptr.To(false),
 				},
 				ADFSConfig: options.ADFSOptions{
 					SkipScope: ptr.To(false),

@@ -37,6 +37,10 @@ const (
 	// for MicrosoftEntraIDOptions.FederatedTokenAuth
 	DefaultMicrosoftEntraIDUseFederatedToken bool = false
 
+	// DefaultMicrosoftEntraIDSendScopeOnRefresh is the default value
+	// for MicrosoftEntraIDOptions.SendScopeOnRefresh
+	DefaultMicrosoftEntraIDSendScopeOnRefresh bool = false
+
 	// DefaultGoogleUseOrganizationID is the default value
 	// for GoogleOptions.UseOrganizationID
 	DefaultGoogleUseOrganizationID bool = false
@@ -227,6 +231,14 @@ type MicrosoftEntraIDOptions struct {
 	// FederatedTokenAuth enable oAuth2 client authentication with federated token projected
 	// by Entra Workload Identity plugin, instead of client secret.
 	FederatedTokenAuth *bool `yaml:"federatedTokenAuth,omitempty"`
+
+	// SendScopeOnRefresh adds the configured Scope to refresh-token requests, which
+	// otherwise carry no scope parameter. Entra answers AADSTS90009 ("Application is
+	// requesting a token for itself") when the application is both the OAuth client and
+	// the resource being requested, because a scopeless refresh leaves the resource
+	// ambiguous; sending the originally granted scope resolves it. Applies to the client
+	// secret and federated-token refresh paths alike. Default value is 'false'.
+	SendScopeOnRefresh *bool `yaml:"sendScopeOnRefresh,omitempty"`
 }
 
 type ADFSOptions struct {
@@ -414,6 +426,9 @@ func (o *OIDCOptions) EnsureDefaults() {
 func (me *MicrosoftEntraIDOptions) EnsureDefaults() {
 	if me.FederatedTokenAuth == nil {
 		me.FederatedTokenAuth = ptr.To(DefaultMicrosoftEntraIDUseFederatedToken)
+	}
+	if me.SendScopeOnRefresh == nil {
+		me.SendScopeOnRefresh = ptr.To(DefaultMicrosoftEntraIDSendScopeOnRefresh)
 	}
 }
 
