@@ -8,6 +8,8 @@
 
 ## Changes since v7.15.6
 
+- [#3625](https://github.com/oauth2-proxy/oauth2-proxy/issues/3625) feat: add `--set-upstream-cookie-header` to return a `Cookie` header from the auth endpoint with OAuth2 Proxy's own cookies emptied, so a front proxy can keep the session and CSRF cookies away from the backend (@Goldloli)
+
 # V7.15.6
 
 ## Release Highlights

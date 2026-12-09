@@ -119,6 +119,11 @@ type OAuthProxy struct {
 	appDirector       redirect.AppDirector
 
 	encodeState bool
+
+	// setUpstreamCookieHeader returns a Cookie header from the auth endpoint
+	// with OAuth2 Proxy's own cookies emptied, so a front proxy can keep the
+	// session and CSRF cookies away from the backend.
+	setUpstreamCookieHeader bool
 }
 
 // NewOAuthProxy creates a new instance of OAuthProxy from the options provided
@@ -243,6 +248,8 @@ func NewOAuthProxy(opts *options.Options, validator func(string) bool) (*OAuthPr
 		forceJSONErrors:      opts.ForceJSONErrors,
 		allowQuerySemicolons: opts.AllowQuerySemicolons,
 		trustedIPs:           trustedIPs,
+
+		setUpstreamCookieHeader: opts.SetUpstreamCookieHeader,
 
 		basicAuthValidator: basicAuthValidator,
 		basicAuthGroups:    opts.HtpasswdUserGroups,
@@ -1068,6 +1075,11 @@ func (p *OAuthProxy) AuthOnly(rw http.ResponseWriter, req *http.Request) {
 
 	// we are authenticated
 	p.addHeadersForProxying(rw, session)
+	if p.setUpstreamCookieHeader {
+		if header, ok := cookies.UpstreamCookieHeader(req, p.CookieOptions); ok {
+			rw.Header().Set("Cookie", header)
+		}
+	}
 	p.headersChain.Then(http.HandlerFunc(func(rw http.ResponseWriter, _ *http.Request) {
 		rw.WriteHeader(http.StatusAccepted)
 	})).ServeHTTP(rw, req)
